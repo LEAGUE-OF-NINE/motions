@@ -377,5 +377,8 @@ public static class MotionData
         Props.Clear();
         ClockTimelines.Clear();
         CustomAppearanceBases.Clear();
+        CustomBattleSkillView_er.skillIds_duelViewers.Clear();
+        CustomBattleSkillView_er.skillIds_loseMotionIndex.Clear();
+        CustomBattleSkillView_er.skillIds_parryingMotions.Clear();
     }
 }
