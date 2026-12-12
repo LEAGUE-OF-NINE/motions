@@ -353,6 +353,15 @@ public static class MotionData
         foreach (var art in PropArt.Values)
             DestroyRuntimeAssets(art);
 
+        foreach (var ability in CreatedAbilityEffects.Values)
+            if (ability != null && ability.effectObj != null)
+                UnityEngine.Object.Destroy(ability.effectObj);
+        CreatedAbilityEffects.Clear();
+
+        foreach (var go in CreatedDashboardAssets.Values)
+            if (go != null) UnityEngine.Object.Destroy(go);
+        CreatedDashboardAssets.Clear();
+
         foreach (var clock in ClockTimelines.Values)
             if (clock != null) UnityEngine.Object.Destroy(clock);
 

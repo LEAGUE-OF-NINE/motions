@@ -3,33 +3,26 @@ using UnityEngine;
 
 namespace Motions
 {
-    internal class BuffPatches
+    public class BuffPatches
     {
-        [HarmonyPatch(typeof(BattleUnitView), nameof(BattleUnitView.ViewAbilityTypo))]
-        [HarmonyPostfix]
-        public static void TriggerBuffVFX(BattleUnitView __instance, AbilityTriggeredData triggerdData)
+        public static bool PlayBuffVFX(BattleUnitView view, BUFF_UNIQUE_KEYWORD keyword)
         {
-            BuffTypo typo = null;
-            triggerdData.GetBuffData(out typo);
-            if (typo == null) return;
-
-            BUFF_UNIQUE_KEYWORD keyword = typo.GetBuffKeyword();
-
+            if (view == null) return false;
             if (!MotionData.CreatedAbilityEffects.TryGetValue(keyword, out var cached))
-                return;
+                return false;
 
-            Effect_Label existing = __instance.GetEffect_Ability(keyword);
+            Effect_Label existing = view.GetEffect_Ability(keyword);
 
             if (existing != null)
             {
                 if (BattleUnitView.IsEffectDestroyed(existing) || existing.effectObj == null)
                 {
                     Logger.LogWarning($"Effect {(int)keyword} was destroyed, recreating.");
-                    __instance.UnregisterEffect(existing);
+                    view.UnregisterEffect(existing);
                 }
                 else if (existing.effectObj.activeSelf)
                 {
-                    return;
+                    return false;
                 }
                 else
                 {
@@ -39,7 +32,7 @@ namespace Motions
                         ps.Clear();
                         ps.Play();
                     }
-                    return;
+                    return true;
                 }
             }
 
@@ -53,138 +46,45 @@ namespace Motions
 
             instance.transform.SetParent(
                 cached.effectObj.name.EndsWith("_Front")
-                    ? __instance.viewEffectRootDirection
-                    : __instance.viewEffectRootBack, true);
+                    ? view.viewEffectRootDirection
+                    : view.viewEffectRootBack, true);
 
             instance.transform.localPosition = Vector3.zero;
             instance.transform.localRotation = Quaternion.identity;
             instance.transform.localScale =
-                Vector3.one * __instance.Appearance.charInfo.transform_Height.localPosition.y * 0.25f;
+                Vector3.one * view.Appearance.charInfo.transform_Height.localPosition.y * 0.25f;
 
-            __instance.RegisterEffect(label);
-            __instance.RegisterEffectAbility(keyword, label);
+            view.RegisterEffect(label);
+            view.RegisterEffectAbility(keyword, label);
 
             instance.SetActive(false);
             instance.SetActive(true);
+            return true;
+        }
+
+        [HarmonyPatch(typeof(BattleUnitView), nameof(BattleUnitView.ViewAbilityTypo))]
+        [HarmonyPostfix]
+        public static void TriggerBuffVFX(BattleUnitView __instance, AbilityTriggeredData triggerdData)
+        {
+            BuffTypo typo = null;
+            triggerdData.GetBuffData(out typo);
+            if (typo == null) return;
+
+            PlayBuffVFX(__instance, typo.GetBuffKeyword());
         }
 
         [HarmonyPatch(typeof(BattleUnitView), nameof(BattleUnitView.OnRoundStart))]
         [HarmonyPostfix]
         public static void TriggerBuffVFXRS(BattleUnitView __instance)
         {
-            var buff = __instance.unitModel.GetBuffInfos(0);
-            foreach (var info in buff)
-            {
-                BUFF_UNIQUE_KEYWORD keyword = info.GetKeyword();
-                if (!MotionData.CreatedAbilityEffects.TryGetValue(keyword, out var cached))
-                    continue;
-                Effect_Label existing = __instance.GetEffect_Ability(keyword);
-
-                if (existing != null)
-                {
-                    if (BattleUnitView.IsEffectDestroyed(existing) || existing.effectObj == null)
-                    {
-                        Logger.LogWarning($"Effect {(int)keyword} was destroyed, recreating.");
-                        __instance.UnregisterEffect(existing);
-                    }
-                    else if (existing.effectObj.activeSelf)
-                    {
-                        continue;
-                    }
-                    else
-                    {
-                        existing.effectObj.SetActive(true);
-                        foreach (var ps in existing.effectObj.GetComponentsInChildren<ParticleSystem>())
-                        {
-                            ps.Clear();
-                            ps.Play();
-                        }
-                        continue;
-                    }
-                }
-
-                GameObject instance = Object.Instantiate(cached.effectObj);
-
-                var label = new Effect_Label
-                {
-                    effectObj = instance,
-                    IsSetOverrideDie = cached.IsSetOverrideDie
-                };
-
-                instance.transform.SetParent(
-                    cached.effectObj.name.EndsWith("_Front")
-                        ? __instance.viewEffectRootDirection
-                        : __instance.viewEffectRootBack, true);
-
-                instance.transform.localPosition = Vector3.zero;
-                instance.transform.localRotation = Quaternion.identity;
-                instance.transform.localScale =
-                    Vector3.one * __instance.Appearance.charInfo.transform_Height.localPosition.y * 0.25f;
-                __instance.RegisterEffect(label);
-                __instance.RegisterEffectAbility(keyword, label);
-
-                instance.SetActive(false);
-                instance.SetActive(true);
-            }
+            PlayAllBuffVFX(__instance);
         }
-        [HarmonyPatch(typeof(BattleUnitView), nameof(BattleUnitView.OnBattleStart))]
-        [HarmonyPostfix]
-        public static void TriggerBuffVFXBS(BattleUnitView __instance)
+
+        public static void PlayAllBuffVFX(BattleUnitView view)
         {
-            var buff = __instance.unitModel.GetBuffInfos(0);
-            foreach (var info in buff)
-            {
-                BUFF_UNIQUE_KEYWORD keyword = info.GetKeyword();
-                if (!MotionData.CreatedAbilityEffects.TryGetValue(keyword, out var cached))
-                    continue;
-                Effect_Label existing = __instance.GetEffect_Ability(keyword);
-
-                if (existing != null)
-                {
-                    if (BattleUnitView.IsEffectDestroyed(existing) || existing.effectObj == null)
-                    {
-                        Logger.LogWarning($"Effect {(int)keyword} was destroyed, recreating.");
-                        __instance.UnregisterEffect(existing);
-                    }
-                    else if (existing.effectObj.activeSelf)
-                    {
-                        continue;
-                    }
-                    else
-                    {
-                        existing.effectObj.SetActive(true);
-                        foreach (var ps in existing.effectObj.GetComponentsInChildren<ParticleSystem>())
-                        {
-                            ps.Clear();
-                            ps.Play();
-                        }
-                        continue;
-                    }
-                }
-
-                GameObject instance = Object.Instantiate(cached.effectObj);
-
-                var label = new Effect_Label
-                {
-                    effectObj = instance,
-                    IsSetOverrideDie = cached.IsSetOverrideDie
-                };
-
-                instance.transform.SetParent(
-                    cached.effectObj.name.EndsWith("_Front")
-                        ? __instance.viewEffectRootDirection
-                        : __instance.viewEffectRootBack, true);
-
-                instance.transform.localPosition = Vector3.zero;
-                instance.transform.localRotation = Quaternion.identity;
-                instance.transform.localScale =
-                    Vector3.one * __instance.Appearance.charInfo.transform_Height.localPosition.y * 0.25f;
-                __instance.RegisterEffect(label);
-                __instance.RegisterEffectAbility(keyword, label);
-
-                instance.SetActive(false);
-                instance.SetActive(true);
-            }
+            if (view == null) return;
+            foreach (var info in view.unitModel.GetBuffInfos(0))
+                PlayBuffVFX(view, info.GetKeyword());
         }
     }
 }

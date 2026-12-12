@@ -1,4 +1,6 @@
+using BattleUI.Information;
 using Il2CppSystem;
+using MainUI;
 using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.Timeline;
@@ -70,8 +72,12 @@ public static class CueExtractor
         {
             BUFF_UNIQUE_KEYWORD keyword = pair.Key;
 
-            if (MotionData.CreatedAbilityEffects.ContainsKey(keyword))
-                continue;
+            if (MotionData.CreatedAbilityEffects.TryGetValue(keyword, out var existing))
+            {
+                if (existing != null && existing.effectObj != null)
+                    continue;                                   // still valid
+                MotionData.CreatedAbilityEffects.Remove(keyword);   // stale, rebuild
+            }
 
             Logger.LogInfo($"Caching {keyword} ({(int)keyword})");
 
@@ -95,7 +101,7 @@ public static class CueExtractor
                 IsSetOverrideDie = false
             };
 
-            MotionData.CreatedAbilityEffects.Add(keyword, ability);
+            MotionData.CreatedAbilityEffects[keyword] = ability;
         }
     }
 
