@@ -3,7 +3,6 @@ using Il2CppInterop.Runtime;
 using SD;
 using System;
 using System.Collections.Generic;
-using UnityEngine;
 using View;
 
 namespace Motions
@@ -11,6 +10,12 @@ namespace Motions
     public static class CustomBattleSkillView_er
     {
         public static Dictionary<string, string> skillIds_duelViewers = new();
+        public static Dictionary<string, string> skillIds_loseMotionIndex = new();
+        public static Dictionary<string, string> skillIds_parryingMotions = new();
+        // for resolving duel viewer types, I don't want to decomp and recreate it
+        public static Il2CppSystem.Type lastResolvedDuelType = null;
+        public static Il2CppSystem.Type ResolvedType = null;
+        public static System.Collections.Generic.Dictionary<string, System.Type> CustomBattleSkillTypes { get; } = new System.Collections.Generic.Dictionary<string, System.Type>();
         [HarmonyPatch(typeof(BattleUnitView), nameof(BattleUnitView.InitializeViewAsync))]
         [HarmonyPostfix]
         public static void Init_SkillViewer_POSTFIX(BattleUnitView __instance)
@@ -22,97 +27,176 @@ namespace Motions
                 var skillModel = __instance._battleSkillViewers[skillIdString].GetSkillModel();
                 foreach (var abilityData in StaticDataManager.Instance._skillList.GetData(skillIdInt).GetAbilityScript(skillModel.GetGaksungLevel()))
                 {
-                    if (abilityData.scriptName.StartsWith("CustomBattleSkillView"))
+                    // ONLY FOR SKILLS, NOT COINS
+                    if (abilityData.scriptName.StartsWith("CustomBattleSkillView:"))
                     {
+                        // "scriptName": "CustomBattleSkillView:BattleSkillViewer_10110:BattleSkillView_10110:BattleDuelViewer_150604"
                         var splitName = abilityData.scriptName.Split(':');
                         var battleSkillViewerTypeName = splitName[1];
                         var battleSkillViewTypeName = splitName[2];
                         var battleDuelViewerTypeName = splitName[3];
                         skillIds_duelViewers.TryAdd(skillIdString, battleDuelViewerTypeName);
+
                         var collectedTypeViewer = Il2CppSystem.Activator.CreateInstance(Util.GetTypeFromClassName($"{battleSkillViewerTypeName}"), [__instance, skillIdString, skillModel, null, skillModel.GetSkillActionScript()]);
+                        
                         var collectedTypeView = Activator.CreateInstance("Assembly-CSharp", $"{battleSkillViewTypeName}");
                         BattleSkillViewBase saved = new();
                         saved = __instance._battleSkillViewers[skillIdString]._skillViewBase;
                         saved = collectedTypeView.Unwrap() as BattleSkillViewBase;
+
+
                         saved.SetViewType(collectedTypeViewer.TryCast<BattleSkillViewer>());
                         __instance._battleSkillViewers[skillIdString] = collectedTypeViewer.TryCast<BattleSkillViewer>();
+
+
                         __instance._battleSkillViewers[skillIdString]._skillViewBase = saved;
-                        break;
+                    }
+                    if (abilityData.scriptName.StartsWith("CustomDuelLoseMotion:"))
+                    {
+                        // "scriptName": "CustomDuelLoseMotion:Duel_Lose:0"
+                        skillIds_loseMotionIndex.TryAdd(skillIdString, abilityData.scriptName.Substring("CustomDuelLoseMotion:".Length));
+                    }
+                    if (abilityData.scriptName.StartsWith("CustomParryingMotion:"))
+                    {
+                        // "scriptName": "CustomParryingMotion:S1:0:0"
+                        skillIds_parryingMotions.TryAdd(skillIdString, abilityData.scriptName.Substring("CustomParryingMotion:".Length));
                     }
                 }
             }
         }
 
+
+        // i tried to sort patches in the executed order AddDuelAction > FinDuelViewer > AddDuelViewerOfTypeOrDefault
         [HarmonyPatch(typeof(BattleActionViewManager), nameof(BattleActionViewManager.AddDuelAction))]
         [HarmonyPrefix]
-        public static bool BattleActionView_DuelAdd(BattleActionViewManager __instance, BattleActionLog log, int actorInstanceID)
+        public static void AddDuelAction_Prefix(BattleActionViewManager __instance, BattleActionLog log, int actorInstanceID)
         {
+            // checking for null in case our duel viewer is RAW and doesnt have any data
+            var systemLog = log?._systemLog?.TryCast<BattleLog_Duel>();
+            if (systemLog == null) return;
 
-           
-            int trueInstanceId = 0;
-            if (BattleObjectManager.Instance.GetModel(actorInstanceID)._faction == UNIT_FACTION.PLAYER)
-            {
-                trueInstanceId = actorInstanceID;
-            }
-            else
-            {
-                trueInstanceId = log.GetOpponentCharacterInstanceID(actorInstanceID);
-            }
+            // check both sides
+            var actorBehaviour = systemLog.GetBehaviourByInstanceID_Before(actorInstanceID);
+            var oppBehaviour = systemLog.GetOpponentBehaviour_Before(actorInstanceID);
 
-            int skillID2 = log.GetSystemLog().GetOpponentBehaviour_Before(actorInstanceID).GetSkillID();
-            
-            if (!skillIds_duelViewers.ContainsKey(skillID2.ToString()))
-                return true;
-          
-            GameObject gameObject = new GameObject();
-            gameObject.name = "DuelViewerCUSTOM";
-            
-            int skillID = log.GetSystemLog().GetBehaviourByInstanceID_Before(actorInstanceID).GetSkillID();
-            
-            //we don't care about viewtypes
-            VIEW_TYPE viewType = SingletonBehavior<BattleObjectManager>.Instance.GetView(actorInstanceID).GetSkillViewer(skillID).GetViewType();
-            VIEW_TYPE viewType2 = SingletonBehavior<BattleObjectManager>.Instance.GetView(log.GetSystemLog().GetOpponentCharacterInfo(actorInstanceID).instanceID).GetSkillViewer(skillID2).GetViewType();
-            Il2CppSystem.Collections.Generic.List<VIEW_TYPE> listTemp = new();
-            listTemp.Add(viewType);
-            listTemp.Add(viewType2);
-            
-            VIEW_TYPE view = Singleton<BattleActionViewManager>.Instance.GetView(listTemp, isDuel: true);
-            
+            // getting both skill ids in the duel
+            string actorSkillId = actorBehaviour._skillID.ToString();
+            string oppSkillId = oppBehaviour._skillID.ToString();
 
-            SkillStaticData selfSkillData = StaticDataManager.Instance.SkillList.GetData(skillID2);
-            
-            BattleDuelViewer battleDuelViewer = null;
-            skillIds_duelViewers.TryGetValue(skillID2.ToString(), out string typeName);
-            Type componentType = AccessTools.TypeByName(typeName);
-            if (componentType != null)
-            {
-                Il2CppSystem.Type il2cppType = Il2CppType.From(componentType);
-                int selfSpecialDuelIndex = selfSkillData?.GetSpecialDuelIndex() ?? -1;
-                if (selfSpecialDuelIndex < 0)
-                {
-                    gameObject.AddComponent(il2cppType);
-                    battleDuelViewer = gameObject.GetComponent<BattleDuelViewer>();
-                }
-                else
-                {
-                    var specialViewer = gameObject.AddComponent<BattleDuelViewer_Special_AB>();
-                    battleDuelViewer = specialViewer;
-                }
-            }
-            battleDuelViewer.Init(log, trueInstanceId, viewType, viewType2);
-            battleDuelViewer.SetFocusDuel();
-            UnityEngine.Debug.LogError($"DuelTest: {skillID} : {skillID2} : {viewType.ToString()} : {viewType2.ToString()} : {view}");
+            // checking our prioritized dictionary for these skills
+            string key = null;
+            if (skillIds_duelViewers.ContainsKey(actorSkillId))
+                key = actorSkillId;
+            else if (skillIds_duelViewers.ContainsKey(oppSkillId))
+                key = oppSkillId;
 
-            __instance._duelViewList.Add(new DuelViewerInfo
-            {
-                dv = battleDuelViewer,
-                viewType = view
-            });
-            return false;
-
+            // returning only type that we have declared in the scriptName
+            if (key != null)
+                ResolvedType = Il2CppType.From(AccessTools.TypeByName(skillIds_duelViewers[key]));
         }
 
-        // updates the skill uis position
+        // nulling type after assigning it, so our next duel viewer (even default one) wont inherit it
+        [HarmonyPatch(typeof(BattleActionViewManager), nameof(BattleActionViewManager.AddDuelAction))]
+        [HarmonyPostfix]
+        public static void AddDuelAction_Postfix()
+        {
+            ResolvedType = null;
+        }
+
+        // replacing __resulted type from this function but thats not enough, so we're using lastResolvedType
+        [HarmonyPatch(typeof(BattleActionViewManager), nameof(BattleActionViewManager.FindDuelViewerType))]
+        [HarmonyPrefix]
+        public static bool FindDuelViewerType_TryToChangeType(string suffix, ref Il2CppSystem.Type __result)
+        {
+            if (skillIds_duelViewers.TryGetValue(suffix, out string typeName))
+            {
+                __result = Il2CppType.From(AccessTools.TypeByName(typeName));
+                lastResolvedDuelType = __result;
+                return false;
+            }
+            return true;
+        }
+        [HarmonyPatch(typeof(BattleActionViewManager), nameof(BattleActionViewManager.AddDuelViewerOfTypeOrDefault))]
+        [HarmonyPrefix]
+        public static void AddDuelViewerOfTypeOrDefault_Fix(ref Il2CppSystem.Type preferredType)
+        {
+            // from FindDuelViewerType match, our character is winning and designated type is staying
+            if (preferredType == null && lastResolvedDuelType != null)
+                preferredType = lastResolvedDuelType;
+
+            // from AddDuelAction prefix, our character is losing and designated type is staying
+            if (preferredType == null && ResolvedType != null)
+                preferredType = ResolvedType;
+
+            lastResolvedDuelType = null;
+        }
+
+        // custom clash lose script, yay
+        [HarmonyPatch(typeof(BattleDuelViewer), nameof(BattleDuelViewer.SetDuelAction_Win))]
+        [HarmonyPostfix]
+        public static void SetDuelAction_Win_Postfix(BattleDuelViewer __instance, BattleUnitView winnerView, BattleUnitView loserView)
+        {
+            if (!__instance.IsLastDuel())
+                return;
+
+            // getting our lose motion detail
+            if (!skillIds_loseMotionIndex.TryGetValue(loserView.GetCurrentSkillViewer().curSkillID.ToString(), out string loseMotiondetail))
+                return;
+
+            var splitName = loseMotiondetail.Split(':');
+            Enum.TryParse<MOTION_DETAIL>(splitName[0], out MOTION_DETAIL finalMotionEnum);
+            Int32.TryParse(splitName[1], out int finalMotionIndex);
+
+            // forcing the clash lose motion that (I hope) is customized now
+            var loserAppearance = loserView._curAppearance;
+            loserAppearance.ChangeMotion(finalMotionEnum, true, finalMotionIndex, false, null, false);
+
+            // fixing the duration, otherwise shit will be too short
+            var motion = loserAppearance.GetMotion(finalMotionEnum, false);
+            __instance._showEndResultTime = (float)motion.timelineAssets[finalMotionIndex].duration;
+        }
+
+        // fixing duelIndex for redirected duelViewers
+        [HarmonyPatch(typeof(BattleDuelViewer), nameof(BattleDuelViewer.Init))]
+        [HarmonyPostfix]
+        public static void BattleDuelViewer_InitFixDuelIndex(BattleDuelViewer __instance)
+        {
+            // get the fuck out of here if you have correct duel timeline. most of the time redirected duel viewers doesnt have _duelTimelineindex
+            if (__instance._duelTimelineindex >= 0) return;
+
+            // getting duel result ig, since duel timeline index is important only for the winner
+            var log = __instance._actionLog?._systemLog?.TryCast<BattleLog_Duel>();
+            var result = log.GetFinalDuelResult(__instance._duelView1.instanceID);
+
+            // by defaul winner is opponent but otherwise its actor
+            int winnerSkillID = __instance._duelView2.SkillID;
+            if (result == PARRYING_RESULT.WIN)
+                winnerSkillID = __instance._duelView1.SkillID;
+
+            // finally setting the duel timeline index
+            __instance._duelTimelineindex = StaticDataManager.Instance.SkillList.GetData(winnerSkillID).GetSpecialDuelIndex();
+        }
+
+        // different parry animations per skill, wont allow you to use long skills (60 frames or something, so keep it low)
+        [HarmonyPatch(typeof(CharacterAppearance), nameof(CharacterAppearance.ChangeMotion_ParryingOnly))]
+        [HarmonyPrefix]
+        public static bool ChangeMotion_ParryingOnly_UniqueParryMotionPerSkill(CharacterAppearance __instance)
+        {
+            int skillId = __instance._battleUnitView.GetCurrentSkillViewer().curSkillID;
+            if (skillIds_parryingMotions.TryGetValue(skillId.ToString(), out string motionDetail))
+            {
+                var splitName = motionDetail.Split(':');
+                Enum.TryParse<MOTION_DETAIL>(splitName[0], out MOTION_DETAIL finalMotionEnum);
+                Int32.TryParse(splitName[1], out int rangeMotionInt1);
+                Int32.TryParse(splitName[2], out int rangeMotionInt2);
+                int finalRandomIndex = UnityEngine.Random.RandomRangeInt(rangeMotionInt1, rangeMotionInt2);
+                __instance.ChangeMotion(finalMotionEnum, true, finalRandomIndex, false, null, false);
+                return false;
+            }
+            return true;
+        }
+
+        // updates the skill uis position, do not use scale/rotation on height transform
         [HarmonyPatch(typeof(CharacterAppearance), nameof(CharacterAppearance.OnAnimEvent))]
         [HarmonyPrefix]
         public static void OnAnimEvent_Postfix(CharacterAppearance __instance, int i)
@@ -124,5 +208,15 @@ namespace Motions
                     return;
             }
         }
+
+        // for some reason requires patching NOTHING for custom EGO
+        [HarmonyPatch(typeof(BattleCutScene_EGO), nameof(BattleCutScene_EGO.SetCutSceneMaterial), new Type[] { typeof(BattleSkillViewer), typeof(EgoStaticData), typeof(BattleCutSceneStaticData) })]
+        [HarmonyPostfix]
+        private static void BattleCutScene_EGO_PostFix(BattleSkillViewBase __instance, BattleSkillViewer viewer, EgoStaticData egoData, BattleCutSceneStaticData cutsceneData) { }
+
+        [HarmonyPatch(typeof(BattleCutScene_EGO), nameof(BattleCutScene_EGO.SetCutSceneMaterial), new Type[] { typeof(BattleSkillViewer), typeof(EgoStaticData), typeof(BattleCutSceneStaticData) })]
+        [HarmonyPrefix]
+        private static void BattleCutScene_EGO_PreFix(BattleSkillViewBase __instance, BattleSkillViewer viewer, EgoStaticData egoData, BattleCutSceneStaticData cutsceneData) { }
+
     }
 }
